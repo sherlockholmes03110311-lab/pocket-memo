@@ -32,6 +32,7 @@
   const copyBtn = document.getElementById("copy-btn");
   const deleteBtn = document.getElementById("delete-btn");
   const editorHeader = document.getElementById("editor-header");
+  const editorToolbar = document.getElementById("editor-toolbar");
   const editorEmpty = document.getElementById("editor-empty");
   const editorBody = document.getElementById("editor-body");
   const saveStatus = document.getElementById("save-status");
@@ -44,6 +45,12 @@
   const toast = document.getElementById("toast");
   const toastMessage = document.getElementById("toast-message");
   const toastAction = document.getElementById("toast-action");
+
+  let activeField = contentInput;
+  let preferredColumnX = null;
+  let repeatDelayTimer = null;
+  let repeatIntervalTimer = null;
+  let activeToolBtn = null;
 
   function generateId() {
     return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
@@ -239,6 +246,7 @@
     const note = getSelectedNote();
     if (!note) {
       editorBody.hidden = true;
+      editorToolbar.hidden = true;
       editorEmpty.hidden = false;
       pinBtn.disabled = true;
       copyBtn.disabled = true;
@@ -248,6 +256,7 @@
     }
 
     editorBody.hidden = false;
+    editorToolbar.hidden = false;
     editorEmpty.hidden = true;
     pinBtn.disabled = false;
     copyBtn.disabled = false;
@@ -256,6 +265,8 @@
 
     titleInput.value = note.title;
     contentInput.value = note.content;
+    activeField = contentInput;
+    preferredColumnX = null;
     pinBtn.classList.toggle("is-active", note.pinned);
     pinBtn.setAttribute("aria-pressed", String(note.pinned));
     metaUpdated.textContent = `更新: ${formatFullTime(note.updatedAt)}`;
@@ -336,6 +347,11 @@
       await navigator.clipboard.writeText(text);
       showToast("メモをコピーしました");
     } catch {
+      const prevField = document.activeElement === titleInput || document.activeElement === contentInput
+        ? document.activeElement
+        : null;
+      const prevStart = prevField ? prevField.selectionStart : null;
+      const prevEnd = prevField ? prevField.selectionEnd : null;
       const area = document.createElement("textarea");
       area.value = text;
       area.style.position = "fixed";
@@ -344,6 +360,12 @@
       area.select();
       document.execCommand("copy");
       document.body.removeChild(area);
+      if (prevField) {
+        prevField.focus({ preventScroll: true });
+        if (prevStart !== null && prevEnd !== null) {
+          prevField.setSelectionRange(prevStart, prevEnd);
+        }
+      }
       showToast("メモをコピーしました");
     }
   }
@@ -403,6 +425,357 @@
     lastDeleted = null;
   }
 
+  // ==========================================================================
+  // Cursor & Edit Toolbar Helpers
+  // ==========================================================================
+
+  function prevCodePointIndex(text, pos) {
+    if (pos <= 0) return 0;
+    const prev = text.charCodeAt(pos - 1);
+    if (pos >= 2 && prev >= 0xdc00 && prev <= 0xdfff) {
+      const high = text.charCodeAt(pos - 2);
+      if (high >= 0xd800 && high <= 0xdbff) {
+        return pos - 2;
+      }
+    }
+    return pos - 1;
+  }
+
+  function nextCodePointIndex(text, pos) {
+    if (pos >= text.length) return text.length;
+    const curr = text.charCodeAt(pos);
+    if (pos + 1 < text.length && curr >= 0xd800 && curr <= 0xdbff) {
+      const low = text.charCodeAt(pos + 1);
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        return pos + 2;
+      }
+    }
+    return pos + 1;
+  }
+
+  function getLogicalLineBounds(text, pos) {
+    const start = pos === 0 ? 0 : text.lastIndexOf("\n", pos - 1) + 1;
+    const nextNl = text.indexOf("\n", pos);
+    const end = nextNl === -1 ? text.length : nextNl;
+    return { start, end };
+  }
+
+  function createMirrorForTextarea(textarea) {
+    const style = window.getComputedStyle(textarea);
+    const mirror = document.createElement("div");
+    mirror.setAttribute("aria-hidden", "true");
+    const props = [
+      "boxSizing",
+      "width",
+      "paddingTop",
+      "paddingRight",
+      "paddingBottom",
+      "paddingLeft",
+      "borderTopWidth",
+      "borderRightWidth",
+      "borderBottomWidth",
+      "borderLeftWidth",
+      "fontFamily",
+      "fontSize",
+      "fontWeight",
+      "fontStyle",
+      "letterSpacing",
+      "wordSpacing",
+      "lineHeight",
+      "textIndent",
+      "textTransform",
+      "tabSize",
+    ];
+    for (const prop of props) {
+      mirror.style[prop] = style[prop];
+    }
+    mirror.style.position = "fixed";
+    mirror.style.top = "-9999px";
+    mirror.style.left = "-9999px";
+    mirror.style.visibility = "hidden";
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.overflowWrap = "break-word";
+    mirror.style.wordBreak = style.wordBreak || "normal";
+    mirror.style.pointerEvents = "none";
+    document.body.appendChild(mirror);
+    return mirror;
+  }
+
+  function measureCaretPos(mirror, text, index) {
+    const before = text.slice(0, index);
+    const after = text.slice(index) || "\u200b";
+    mirror.textContent = before;
+    const marker = document.createElement("span");
+    marker.textContent = "\u200b";
+    mirror.appendChild(marker);
+    mirror.appendChild(document.createTextNode(after));
+    return {
+      x: marker.offsetLeft,
+      y: marker.offsetTop,
+      h: marker.offsetHeight || 20,
+    };
+  }
+
+  function measureLineSegments(textarea, startIndex, endIndex) {
+    const text = textarea.value;
+    const mirror = createMirrorForTextarea(textarea);
+    try {
+      const origin = measureCaretPos(mirror, text, 0);
+      const curr = measureCaretPos(mirror, text, startIndex);
+      return { origin, curr, mirror };
+    } catch {
+      mirror.remove();
+      return null;
+    }
+  }
+
+  function moveVerticalLogical(textarea, pos, direction) {
+    const text = textarea.value;
+    const line = getLogicalLineBounds(text, pos);
+    const col = pos - line.start;
+    if (direction < 0) {
+      if (line.start === 0) return null; // signal jump to title
+      const prevLine = getLogicalLineBounds(text, line.start - 1);
+      return Math.min(prevLine.start + col, prevLine.end);
+    } else {
+      if (line.end >= text.length) return text.length;
+      const nextLine = getLogicalLineBounds(text, line.end + 1);
+      return Math.min(nextLine.start + col, nextLine.end);
+    }
+  }
+
+  function moveVerticalVisual(textarea, pos, direction) {
+    const text = textarea.value;
+    const mirror = createMirrorForTextarea(textarea);
+    try {
+      const curr = measureCaretPos(mirror, text, pos);
+      if (preferredColumnX === null) {
+        preferredColumnX = curr.x;
+      }
+      const targetX = preferredColumnX;
+      const lineTol = Math.max(4, curr.h * 0.45);
+
+      // Search within adjacent logical lines for speed
+      const currLine = getLogicalLineBounds(text, pos);
+      const minBound =
+        direction < 0
+          ? currLine.start === 0
+            ? 0
+            : getLogicalLineBounds(text, currLine.start - 1).start
+          : currLine.start;
+      const maxBound =
+        direction > 0
+          ? currLine.end >= text.length
+            ? text.length
+            : getLogicalLineBounds(text, currLine.end + 1).end
+          : currLine.end;
+
+      // Collect candidate visual-line positions strictly above/below current line
+      let targetY = null;
+      let bestPos = null;
+      let bestDist = Infinity;
+
+      if (direction < 0) {
+        for (let i = prevCodePointIndex(text, pos); ; i = prevCodePointIndex(text, i)) {
+          const p = measureCaretPos(mirror, text, i);
+          if (p.y < curr.y - lineTol) {
+            if (targetY === null) targetY = p.y;
+            if (Math.abs(p.y - targetY) <= lineTol) {
+              const dist = Math.abs(p.x - targetX);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestPos = i;
+              }
+            } else {
+              break;
+            }
+          }
+          if (i <= minBound) break;
+        }
+        if (bestPos === null && currLine.start === 0) {
+          // Already on very first visual line -> signal jump to title
+          return null;
+        }
+        return bestPos !== null ? bestPos : 0;
+      } else {
+        for (let i = nextCodePointIndex(text, pos); ; i = nextCodePointIndex(text, i)) {
+          const p = measureCaretPos(mirror, text, i);
+          if (p.y > curr.y + lineTol) {
+            if (targetY === null) targetY = p.y;
+            if (Math.abs(p.y - targetY) <= lineTol) {
+              const dist = Math.abs(p.x - targetX);
+              if (dist < bestDist) {
+                bestDist = dist;
+                bestPos = i;
+              }
+            } else {
+              break;
+            }
+          }
+          if (i >= maxBound) break;
+        }
+        return bestPos !== null ? bestPos : text.length;
+      }
+    } catch {
+      return moveVerticalLogical(textarea, pos, direction);
+    } finally {
+      mirror.remove();
+    }
+  }
+
+  function scrollCaretIntoView(field) {
+    if (field !== contentInput) return;
+    const mirror = createMirrorForTextarea(field);
+    try {
+      const caret = measureCaretPos(mirror, field.value, field.selectionEnd ?? 0);
+      const caretTop = field.offsetTop + caret.y;
+      const caretBottom = caretTop + caret.h;
+      const viewTop = editorBody.scrollTop;
+      const viewBottom = viewTop + editorBody.clientHeight;
+      const margin = 48;
+
+      if (caretTop < viewTop + margin) {
+        editorBody.scrollTop = Math.max(0, caretTop - margin);
+      } else if (caretBottom > viewBottom - margin) {
+        editorBody.scrollTop = caretBottom - editorBody.clientHeight + margin;
+      }
+    } catch {
+      // ignore scroll errors
+    } finally {
+      mirror.remove();
+    }
+  }
+
+  function getActiveEditorField() {
+    if (document.activeElement === titleInput || document.activeElement === contentInput) {
+      activeField = document.activeElement;
+    }
+    return activeField || contentInput;
+  }
+
+  function focusAndSetCaret(field, start, end = start) {
+    activeField = field;
+    if (document.activeElement !== field) {
+      field.focus({ preventScroll: true });
+    }
+    field.setSelectionRange(start, end);
+    scrollCaretIntoView(field);
+  }
+
+  function runEditorTool(tool) {
+    if (!getSelectedNote()) return;
+
+    if (tool === "copy-all") {
+      copyNote();
+      return;
+    }
+
+    const field = getActiveEditorField();
+    const text = field.value;
+    const start = field.selectionStart ?? text.length;
+    const end = field.selectionEnd ?? start;
+
+    if (tool === "left") {
+      preferredColumnX = null;
+      if (start !== end) {
+        focusAndSetCaret(field, start);
+      } else if (start > 0) {
+        focusAndSetCaret(field, prevCodePointIndex(text, start));
+      } else if (field === contentInput) {
+        focusAndSetCaret(titleInput, titleInput.value.length);
+      } else {
+        focusAndSetCaret(field, 0);
+      }
+      return;
+    }
+
+    if (tool === "right") {
+      preferredColumnX = null;
+      if (start !== end) {
+        focusAndSetCaret(field, end);
+      } else if (end < text.length) {
+        focusAndSetCaret(field, nextCodePointIndex(text, end));
+      } else if (field === titleInput) {
+        focusAndSetCaret(contentInput, 0);
+      } else {
+        focusAndSetCaret(field, text.length);
+      }
+      return;
+    }
+
+    if (tool === "up") {
+      if (field === titleInput) {
+        preferredColumnX = null;
+        focusAndSetCaret(titleInput, 0);
+        return;
+      }
+      const nextPos = moveVerticalVisual(contentInput, start, -1);
+      if (nextPos === null) {
+        preferredColumnX = null;
+        focusAndSetCaret(titleInput, titleInput.value.length);
+      } else {
+        focusAndSetCaret(contentInput, nextPos);
+      }
+      return;
+    }
+
+    if (tool === "down") {
+      if (field === titleInput) {
+        preferredColumnX = null;
+        focusAndSetCaret(contentInput, 0);
+        return;
+      }
+      const nextPos = moveVerticalVisual(contentInput, end, 1);
+      focusAndSetCaret(contentInput, nextPos === null ? contentInput.value.length : nextPos);
+      return;
+    }
+
+    if (tool === "backspace") {
+      preferredColumnX = null;
+      if (start !== end) {
+        field.setRangeText("", start, end, "end");
+      } else if (start > 0) {
+        const delStart = prevCodePointIndex(text, start);
+        field.setRangeText("", delStart, start, "end");
+      } else if (field === contentInput && titleInput.value.length > 0) {
+        focusAndSetCaret(titleInput, titleInput.value.length);
+        return;
+      } else {
+        focusAndSetCaret(field, start);
+        return;
+      }
+      scheduleSave();
+      focusAndSetCaret(field, field.selectionEnd ?? 0);
+      return;
+    }
+
+    if (tool === "delete") {
+      preferredColumnX = null;
+      if (start !== end) {
+        field.setRangeText("", start, end, "end");
+      } else if (end < text.length) {
+        const delEnd = nextCodePointIndex(text, end);
+        field.setRangeText("", end, delEnd, "start");
+      } else {
+        focusAndSetCaret(field, end);
+        return;
+      }
+      scheduleSave();
+      focusAndSetCaret(field, field.selectionStart ?? 0);
+    }
+  }
+
+  function stopToolRepeat() {
+    clearTimeout(repeatDelayTimer);
+    clearInterval(repeatIntervalTimer);
+    repeatDelayTimer = null;
+    repeatIntervalTimer = null;
+    if (activeToolBtn) {
+      activeToolBtn.classList.remove("is-pressed");
+      activeToolBtn = null;
+    }
+  }
+
   // Event listeners
   newNoteFab.addEventListener("click", createNote);
   newNoteDesktop.addEventListener("click", createNote);
@@ -415,8 +788,18 @@
     renderList();
   });
 
-  titleInput.addEventListener("input", scheduleSave);
-  contentInput.addEventListener("input", scheduleSave);
+  [titleInput, contentInput].forEach((field) => {
+    field.addEventListener("focus", () => {
+      activeField = field;
+    });
+    field.addEventListener("pointerdown", () => {
+      preferredColumnX = null;
+    });
+    field.addEventListener("input", () => {
+      preferredColumnX = null;
+      scheduleSave();
+    });
+  });
 
   titleInput.addEventListener("keydown", (e) => {
     if (e.key === "Enter") {
@@ -424,6 +807,51 @@
       contentInput.focus();
     }
   });
+
+  const REPEATABLE_TOOLS = new Set([
+    "left",
+    "right",
+    "up",
+    "down",
+    "backspace",
+    "delete",
+  ]);
+
+  editorToolbar.querySelectorAll("[data-tool]").forEach((btn) => {
+    const tool = btn.getAttribute("data-tool");
+
+    btn.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+    });
+
+    btn.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0 && e.pointerType === "mouse") return;
+      e.preventDefault();
+      stopToolRepeat();
+      activeToolBtn = btn;
+      btn.classList.add("is-pressed");
+      runEditorTool(tool);
+
+      if (REPEATABLE_TOOLS.has(tool)) {
+        repeatDelayTimer = setTimeout(() => {
+          repeatIntervalTimer = setInterval(() => {
+            runEditorTool(tool);
+          }, 68);
+        }, 380);
+      }
+    });
+
+    btn.addEventListener("click", (e) => {
+      // Handle keyboard activation (Enter / Space) without double-firing touch/mouse
+      if (e.detail === 0) {
+        runEditorTool(tool);
+      }
+    });
+  });
+
+  window.addEventListener("pointerup", stopToolRepeat);
+  window.addEventListener("pointercancel", stopToolRepeat);
+  editorToolbar.addEventListener("pointerleave", stopToolRepeat);
 
   pinBtn.addEventListener("click", togglePin);
   copyBtn.addEventListener("click", copyNote);

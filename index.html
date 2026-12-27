@@ -132,6 +132,55 @@
         </div>
       </header>
 
+      <!-- カーソル操作・編集ツールバー（編集中に常時表示） -->
+      <div class="editor-toolbar" id="editor-toolbar" role="toolbar" aria-label="カーソル移動と編集ツールバー" hidden>
+        <div class="toolbar-group" aria-label="カーソル移動">
+          <button type="button" class="tool-btn" data-tool="left" aria-label="カーソルを左へ移動" title="左へ">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 18 9 12 15 6"></polyline>
+            </svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="up" aria-label="カーソルを上へ移動" title="上へ">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="18 15 12 9 6 15"></polyline>
+            </svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="down" aria-label="カーソルを下へ移動" title="下へ">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="6 9 12 15 18 9"></polyline>
+            </svg>
+          </button>
+          <button type="button" class="tool-btn" data-tool="right" aria-label="カーソルを右へ移動" title="右へ">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 18 15 12 9 6"></polyline>
+            </svg>
+          </button>
+        </div>
+
+        <span class="toolbar-divider" aria-hidden="true"></span>
+
+        <div class="toolbar-group" aria-label="削除操作">
+          <button type="button" class="tool-btn tool-btn-backspace" data-tool="backspace" aria-label="1文字削除（バックスペース）" title="左の文字を削除">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 4H8l-7 8 7 8h13a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2z"></path>
+              <line x1="18" y1="9" x2="12" y2="15"></line>
+              <line x1="12" y1="9" x2="18" y2="15"></line>
+            </svg>
+          </button>
+          <button type="button" class="tool-btn tool-btn-text" data-tool="delete" aria-label="カーソル後ろの1文字を削除（デリート）" title="右の文字を削除">
+            <span>Del</span>
+          </button>
+        </div>
+
+        <span class="toolbar-divider" aria-hidden="true"></span>
+
+        <div class="toolbar-group toolbar-group-end" aria-label="コピー操作">
+          <button type="button" class="tool-btn tool-btn-copy" data-tool="copy-all" aria-label="メモをすべてコピー" title="オールコピー">
+            <span>全コピー</span>
+          </button>
+        </div>
+      </div>
+
       <div class="editor-empty" id="editor-empty">
         <p class="editor-empty-title">メモを選択するか、新しく作成してください</p>
         <button type="button" class="btn-primary" id="empty-create-btn">新しいメモを作成</button>
