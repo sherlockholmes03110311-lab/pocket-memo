@@ -879,6 +879,42 @@
     applyTheme(current === "dark" ? "light" : "dark");
   });
 
+  // Keep header and cursor toolbar pinned when mobile keyboard opens (iOS / Android)
+  function syncVisualViewport() {
+    if (!window.visualViewport || isDesktop()) {
+      document.documentElement.style.removeProperty("--vvh");
+      document.documentElement.style.removeProperty("--vv-top");
+      return;
+    }
+    const vv = window.visualViewport;
+    document.documentElement.style.setProperty(
+      "--vvh",
+      `${Math.round(vv.height)}px`
+    );
+    document.documentElement.style.setProperty(
+      "--vv-top",
+      `${Math.round(vv.offsetTop)}px`
+    );
+  }
+
+  if (window.visualViewport) {
+    window.visualViewport.addEventListener("resize", syncVisualViewport);
+    window.visualViewport.addEventListener("scroll", syncVisualViewport);
+  }
+  window.addEventListener("resize", syncVisualViewport);
+  window.addEventListener("orientationchange", () => {
+    setTimeout(syncVisualViewport, 150);
+  });
+  [titleInput, contentInput].forEach((field) => {
+    field.addEventListener("focus", () => {
+      setTimeout(syncVisualViewport, 80);
+      setTimeout(syncVisualViewport, 300);
+    });
+    field.addEventListener("blur", () => {
+      setTimeout(syncVisualViewport, 120);
+    });
+  });
+
   // Init
   loadTheme();
   loadNotes();
@@ -887,4 +923,5 @@
   }
   renderList();
   renderEditor();
+  syncVisualViewport();
 })();
